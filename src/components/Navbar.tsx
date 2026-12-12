@@ -17,8 +17,11 @@ import {
   Zap,
   Snowflake,
   Quote,
+  Bell,
+  BellRing,
 } from 'lucide-react';
 import { useApp } from './AppProvider';
+import { PushReminderModal } from './PushReminderModal';
 
 const DAILY_GOAL_OPTIONS = [
   { xp: 30, label: 'آرام (۳۰ XP)' },
@@ -38,6 +41,8 @@ export function Navbar() {
     logout,
   } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
+  const [pushActive, setPushActive] = useState(false);
 
   const dailyXp = user?.dailyXp ?? 0;
   const dailyGoal = user?.dailyGoal ?? 50;
@@ -168,6 +173,34 @@ export function Navbar() {
               <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-amber-500 text-amber-500" />
               <span>{user?.streakCount ?? 0}</span>
             </div>
+
+            {/* Daily Reminder Notification Bell */}
+            <button
+              type="button"
+              onClick={() => setPushModalOpen(true)}
+              aria-label="یادآور روزانه نوتیفیکیشن"
+              title={
+                pushActive
+                  ? 'یادآور روزانه فعال است (کلیک برای تغییر ساعت‌ها یا تست)'
+                  : 'فعال‌سازی نوتیفیکیشن یادآور روزانه (۰۸:۰۰ و ۱۸:۰۰)'
+              }
+              className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-2xl border-2 flex items-center justify-center shrink-0 transition ${
+                pushActive
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-600 hover:bg-emerald-100'
+                  : 'bg-white border-slate-200 text-slate-500 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-600'
+              }`}
+            >
+              {pushActive ? (
+                <BellRing className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+              ) : (
+                <Bell className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+              )}
+              <span
+                className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
+                  pushActive ? 'bg-emerald-500' : 'bg-amber-400'
+                }`}
+              />
+            </button>
 
             {/* Settings / Account popover */}
             <div className="relative">
@@ -359,6 +392,12 @@ export function Navbar() {
           <span>ساخت AI</span>
         </Link>
       </nav>
+
+      <PushReminderModal
+        open={pushModalOpen}
+        onClose={() => setPushModalOpen(false)}
+        onStatusChange={setPushActive}
+      />
     </>
   );
 }

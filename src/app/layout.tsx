@@ -22,6 +22,10 @@ export const metadata: Metadata = {
   description:
     'یادگیری و حفظ لغات آلمانی (A1 تا B2) با فلش‌کارت‌های سوایپ، آزمون آرتیکل و معنی، و ساخت خودکار کارت از متن و عکس با هوش مصنوعی',
   manifest: '/manifest.json',
+  icons: {
+    icon: '/icon.svg',
+    apple: '/icon-192.png',
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',

@@ -258,3 +258,18 @@ export const germanIdioms = pgTable('german_idioms', {
   orderIndex: integer('order_index').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const pushSubscriptions = pgTable('push_subscriptions', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  endpoint: text('endpoint').notNull().unique(),
+  p256dh: text('p256dh').notNull(),
+  auth: text('auth').notNull(),
+  timezone: text('timezone').notNull().default('Europe/Berlin'),
+  reminderHours: jsonb('reminder_hours').$type<number[]>().notNull().default([8, 18]),
+  enabled: boolean('enabled').notNull().default(true),
+  skipIfGoalMet: boolean('skip_if_goal_met').notNull().default(false),
+  lastSentSlot: text('last_sent_slot'), // e.g. "2026-12-12-8" in user's local timezone (idempotency guard)
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
