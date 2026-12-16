@@ -1,7 +1,7 @@
 import * as webpush from 'web-push';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '@/db';
-import { germanIdioms, globalWords, pushSubscriptions, users } from '@/db/schema';
+import { globalWords, pushSubscriptions, starredWords, users } from '@/db/schema';
 
 export interface PushPayload {
   title: string;
@@ -10,7 +10,17 @@ export interface PushPayload {
   tag?: string;
 }
 
+export interface NotificationWordItem {
+  id: number;
+  word: string;
+  article: string | null;
+  persianMeaning: string;
+  exampleDe: string | null;
+  exampleFa: string | null;
+}
+
 export const DEFAULT_REMINDER_HOURS = [8, 18];
+export const MAX_REMINDER_HOURS = 18;
 
 let vapidConfigured = false;
 
@@ -68,124 +78,159 @@ export function sanitizeReminderHours(raw: unknown): number[] {
         .filter((n) => Number.isInteger(n) && n >= 0 && n <= 23)
     )
   ).sort((a, b) => a - b);
-  return unique.length > 0 ? unique.slice(0, 6) : DEFAULT_REMINDER_HOURS;
+  return unique.length > 0 ? unique.slice(0, MAX_REMINDER_HOURS) : DEFAULT_REMINDER_HOURS;
 }
 
-export async function pickDailyMotivationSnippet(): Promise<{
-  wordSnippet: string | null;
-  idiomSnippet: string | null;
-}> {
+/**
+ * Picks 2 random words for a lock-screen micro-learning push notification:
+ * - Priority 1: User's own Starred Words (⭐)
+ * - Fallback (if < 2 starred words or guest): fills remaining slot(s) from globalWords
+ */
+export async function pickWordsForUserNotification(
+  userId: number | null | undefined
+): Promise<{ words: NotificationWordItem[]; fromStarred: boolean }> {
+  const picked: NotificationWordItem[] = [];
+  let fromStarred = false;
+
   try {
-    const [wordRows, idiomRows] = await Promise.all([
-      db
+    if (userId) {
+      const starredRows = await db
         .select({
-          article: globalWords.article,
+          id: globalWords.id,
           word: globalWords.word,
+          article: globalWords.article,
           persianMeaning: globalWords.persianMeaning,
+          exampleDe: globalWords.exampleDe,
+          exampleFa: globalWords.exampleFa,
+        })
+        .from(starredWords)
+        .innerJoin(globalWords, eq(starredWords.wordId, globalWords.id))
+        .where(eq(starredWords.userId, userId))
+        .orderBy(sql`RANDOM()`)
+        .limit(2);
+
+      if (starredRows.length > 0) {
+        picked.push(...starredRows);
+        fromStarred = true;
+      }
+    }
+
+    if (picked.length < 2) {
+      const needed = 2 - picked.length;
+      const existingIds = new Set(picked.map((w) => w.id));
+      const fallbackRows = await db
+        .select({
+          id: globalWords.id,
+          word: globalWords.word,
+          article: globalWords.article,
+          persianMeaning: globalWords.persianMeaning,
+          exampleDe: globalWords.exampleDe,
+          exampleFa: globalWords.exampleFa,
         })
         .from(globalWords)
         .orderBy(sql`RANDOM()`)
-        .limit(1),
-      db
-        .select({
-          expressionDe: germanIdioms.expressionDe,
-          persianEquivalent: germanIdioms.persianEquivalent,
-        })
-        .from(germanIdioms)
-        .orderBy(sql`RANDOM()`)
-        .limit(1),
-    ]);
+        .limit(needed + 3);
 
-    const w = wordRows[0];
-    const wordSnippet = w
-      ? `${w.article ? `${w.article} ` : ''}${w.word} = ${w.persianMeaning}`
-      : null;
-
-    const idm = idiomRows[0];
-    const idiomSnippet = idm ? `«${idm.expressionDe}» (${idm.persianEquivalent})` : null;
-
-    return { wordSnippet, idiomSnippet };
-  } catch {
-    return { wordSnippet: null, idiomSnippet: null };
+      for (const row of fallbackRows) {
+        if (existingIds.has(row.id)) continue;
+        existingIds.add(row.id);
+        picked.push(row);
+        if (picked.length >= 2) break;
+      }
+    }
+  } catch (err) {
+    console.error('pickWordsForUserNotification warning:', err);
   }
+
+  return { words: picked, fromStarred };
 }
 
-export function buildReminderPayload(params: {
+function formatCompactWordLine(prefix: string, item: NotificationWordItem): string {
+  const de = item.article ? `${item.article} ${item.word}` : item.word;
+  const rawMeaning = item.persianMeaning.trim();
+  const shortMeaning =
+    rawMeaning.length > 34
+      ? rawMeaning
+          .split(/[،,]/)
+          .slice(0, 2)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join('، ')
+      : rawMeaning;
+  return `${prefix} ${de} = ${shortMeaning}`;
+}
+
+function pickShortExampleLine(words: NotificationWordItem[]): string | null {
+  const candidates = words
+    .map((w) => (w.exampleDe || '').replace(/\s+/g, ' ').trim())
+    .filter((ex) => ex.length >= 6);
+
+  if (candidates.length === 0) return null;
+  // Prefer the shortest example so the whole notification fits cleanly on iOS Lock Screen
+  candidates.sort((a, b) => a.length - b.length);
+  const best = candidates[0];
+  if (best.length <= 74) {
+    return `💬 ${best}`;
+  }
+  return `💬 ${best.slice(0, 71).trim()}...`;
+}
+
+export function buildStarredWordsNotification(params: {
+  words: NotificationWordItem[];
+  fromStarred: boolean;
   hour: number;
   dateStr: string;
-  userName?: string | null;
-  streakCount?: number;
-  dailyXp?: number;
-  dailyGoal?: number;
-  wordSnippet?: string | null;
-  idiomSnippet?: string | null;
+  isTest?: boolean;
 }): PushPayload {
-  const {
-    hour,
-    dateStr,
-    userName,
-    streakCount = 0,
-    dailyXp = 0,
-    dailyGoal = 50,
-    wordSnippet,
-    idiomSnippet,
-  } = params;
+  const { words, fromStarred, hour, dateStr, isTest = false } = params;
+  const tag = isTest ? `dk-test-${Date.now()}` : `dk-reminder-${dateStr}-${hour}`;
 
-  const greetingName = userName ? `${userName} جان` : 'رفیق';
-  const remainingXp = Math.max(0, dailyGoal - dailyXp);
-  const isMorning = hour < 13;
-  const isEvening = hour >= 17;
-
-  if (isMorning) {
-    if (wordSnippet) {
-      return {
-        title: `🌅 صبح بخیر ${greetingName}! لغت صبحگاهی آلمانی`,
-        body: `${wordSnippet} — فقط ۵ دقیقه تمرین در DeutschKart روزت رو می‌سازه!`,
-        url: '/learn',
-        tag: `dk-reminder-${dateStr}-${hour}`,
-      };
-    }
+  if (words.length === 0) {
     return {
-      title: `🌅 صبح بخیر ${greetingName}! وقت تمرین آلمانیه`,
-      body: '۵ دقیقه مرور لغات و گرامر B1 همین اول صبح کلی جلو می‌اندازتت 🇩🇪',
-      url: '/learn',
-      tag: `dk-reminder-${dateStr}-${hour}`,
+      title: 'DeutschKart 🇩🇪 · وقت مرور آلمانیه!',
+      body: 'بیا چند تا لغت ستاره‌دارت رو در ۵ دقیقه مرور کنیم تا همیشه یادت بمونه ⭐',
+      url: '/starred',
+      tag,
     };
   }
 
-  if (isEvening) {
-    if (streakCount > 0 && remainingXp > 0) {
-      return {
-        title: `🔥 زنجیره ${streakCount} روزه‌ت رو حفظ کن!`,
-        body: `فقط ${remainingXp} XP تا تکمیل هدف امروزت مونده — بیا یک تمرین کوتاه ۵ دقیقه‌ای بزنیم!`,
-        url: '/learn',
-        tag: `dk-reminder-${dateStr}-${hour}`,
-      };
+  const lines: string[] = [];
+  if (words[0]) lines.push(formatCompactWordLine('۱)', words[0]));
+  if (words[1]) lines.push(formatCompactWordLine('۲)', words[1]));
+
+  const exampleLine = pickShortExampleLine(words);
+  if (exampleLine) lines.push(exampleLine);
+
+  const countLabel = words.length >= 2 ? '۲ لغت' : 'لغت';
+
+  let title: string;
+  if (isTest) {
+    title = fromStarred
+      ? `⭐ تست یادآور (${countLabel} ستاره‌دارت)`
+      : `🔔 تست یادآور DeutschKart (${countLabel} پیشنهادی)`;
+  } else if (fromStarred) {
+    if (hour < 12) {
+      title = `🌅 مرور صبحگاهی ${countLabel} ستاره‌دار ⭐`;
+    } else if (hour >= 17) {
+      title = `🌙 مرور عصرگاهی ${countLabel} ستاره‌دار ⭐`;
+    } else {
+      title = `⭐ مرور ${countLabel} ستاره‌دارت · DeutschKart`;
     }
-    if (idiomSnippet) {
-      return {
-        title: `✨ عصر بخیر ${greetingName}! اصطلاح امروز رو بلدی؟`,
-        body: `${idiomSnippet} — بزن بریم چند تا کلمه مرور کنیم!`,
-        url: '/idioms',
-        tag: `dk-reminder-${dateStr}-${hour}`,
-      };
+  } else {
+    if (hour < 12) {
+      title = `🌅 ${countLabel} آلمانی صبحگاهی · DeutschKart`;
+    } else if (hour >= 17) {
+      title = `🌙 ${countLabel} آلمانی عصرگاهی · DeutschKart`;
+    } else {
+      title = `🇩🇪 ${countLabel} آلمانی برای مرور الان`;
     }
-    return {
-      title: `🇩🇪 ساعت تمرین عصرگاهی DeutschKart!`,
-      body: 'بیا چند تا فلش‌کارت و تمرین گرامری مرور کنیم تا آلمانی‌ت همیشه تازه بمونه 💪',
-      url: '/grammar',
-      tag: `dk-reminder-${dateStr}-${hour}`,
-    };
   }
 
-  // Afternoon / custom hour
   return {
-    title: `⚡ وقت یک استراحت ۵ دقیقه‌ای با آلمانی!`,
-    body: wordSnippet
-      ? `کلمه الان: ${wordSnippet} — بزن بریم مرور کنیم!`
-      : 'یک درس کوتاه در DeutschKart بزن تا امتیاز روزانه‌ت بالا بره 🇩🇪',
-    url: '/learn',
-    tag: `dk-reminder-${dateStr}-${hour}`,
+    title,
+    body: lines.join('\n'),
+    url: fromStarred ? '/starred' : '/learn',
+    tag,
   };
 }
 
@@ -241,8 +286,6 @@ export async function dispatchDueReminders(now = new Date()) {
       reminderHours: pushSubscriptions.reminderHours,
       skipIfGoalMet: pushSubscriptions.skipIfGoalMet,
       lastSentSlot: pushSubscriptions.lastSentSlot,
-      userName: users.name,
-      streakCount: users.streakCount,
       dailyXp: users.dailyXp,
       dailyXpDate: users.dailyXpDate,
       dailyGoal: users.dailyGoal,
@@ -254,8 +297,6 @@ export async function dispatchDueReminders(now = new Date()) {
   if (activeSubs.length === 0) {
     return { checked: 0, sent: 0, skipped: 0, expired: 0, errors: 0 };
   }
-
-  const { wordSnippet, idiomSnippet } = await pickDailyMotivationSnippet();
 
   let sent = 0;
   let skipped = 0;
@@ -289,15 +330,12 @@ export async function dispatchDueReminders(now = new Date()) {
       continue;
     }
 
-    const payload = buildReminderPayload({
+    const { words, fromStarred } = await pickWordsForUserNotification(sub.userId);
+    const payload = buildStarredWordsNotification({
+      words,
+      fromStarred,
       hour,
       dateStr,
-      userName: sub.userName,
-      streakCount: sub.streakCount || 0,
-      dailyXp: effectiveDailyXp,
-      dailyGoal: effectiveGoal,
-      wordSnippet,
-      idiomSnippet,
     });
 
     const outcome = await sendWebPushToSub(sub, payload);

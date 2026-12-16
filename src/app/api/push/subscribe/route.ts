@@ -36,6 +36,15 @@ export async function GET(req: Request) {
       });
     }
 
+    // Auto-link logged-in userId so their ⭐ Starred Words appear in scheduled notifications
+    const user = await getCurrentUser();
+    if (user && row.userId !== user.id) {
+      await db
+        .update(pushSubscriptions)
+        .set({ userId: user.id, updatedAt: new Date() })
+        .where(eq(pushSubscriptions.id, row.id));
+    }
+
     return NextResponse.json({
       subscribed: true,
       enabled: row.enabled,

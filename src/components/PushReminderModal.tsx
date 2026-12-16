@@ -21,17 +21,31 @@ interface PushReminderModalProps {
 }
 
 const HOUR_OPTIONS: Array<{ hour: number; label: string; period: string }> = [
+  { hour: 6, label: '06:00', period: 'صبح زود' },
   { hour: 7, label: '07:00', period: 'صبح زود' },
   { hour: 8, label: '08:00', period: 'صبح' },
   { hour: 9, label: '09:00', period: 'صبح' },
   { hour: 10, label: '10:00', period: 'صبح' },
+  { hour: 11, label: '11:00', period: 'صبح' },
   { hour: 12, label: '12:00', period: 'ظهر' },
+  { hour: 13, label: '13:00', period: 'ظهر' },
   { hour: 14, label: '14:00', period: 'بعدازظهر' },
+  { hour: 15, label: '15:00', period: 'بعدازظهر' },
   { hour: 16, label: '16:00', period: 'عصر' },
+  { hour: 17, label: '17:00', period: 'عصر' },
   { hour: 18, label: '18:00', period: 'عصر' },
+  { hour: 19, label: '19:00', period: 'عصر' },
   { hour: 20, label: '20:00', period: 'شب' },
   { hour: 21, label: '21:00', period: 'شب' },
   { hour: 22, label: '22:00', period: 'شب' },
+  { hour: 23, label: '23:00', period: 'آخر شب' },
+];
+
+const QUICK_PRESETS: Array<{ label: string; hours: number[] }> = [
+  { label: '۲ بار (۸ و ۱۸)', hours: [8, 18] },
+  { label: '۴ بار (۸، ۱۲، ۱۶، ۲۰)', hours: [8, 12, 16, 20] },
+  { label: '۶ بار (۸، ۱۱، ۱۴، ۱۷، ۲۰، ۲۲)', hours: [8, 11, 14, 17, 20, 22] },
+  { label: 'هر ۲ ساعت (۸ تا ۲۲)', hours: [8, 10, 12, 14, 16, 18, 20, 22] },
 ];
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
@@ -274,10 +288,16 @@ export function PushReminderModal({
       }
       const next = exists
         ? prev.filter((h) => h !== hour)
-        : [...prev, hour].sort((a, b) => a - b).slice(0, 6);
+        : [...prev, hour].sort((a, b) => a - b).slice(0, 18);
       void persistPreferences(next, skipIfGoalMet);
       return next;
     });
+  }
+
+  function applyPreset(hours: number[]) {
+    const sorted = [...hours].sort((a, b) => a - b);
+    setReminderHours(sorted);
+    void persistPreferences(sorted, skipIfGoalMet);
   }
 
   function toggleSkipIfGoalMet() {
@@ -460,19 +480,49 @@ export function PushReminderModal({
               </div>
             )}
 
+            {/* Starred Words Micro-Learning Info */}
+            <div className="rounded-2xl bg-amber-50 border border-amber-200/90 px-3.5 py-2.5 text-xs font-bold text-amber-900 leading-relaxed">
+              ⭐ در هر نوتیفیکیشن <strong>۲ کلمه از کلمات ستاره‌دارت</strong> همراه با معنی فارسی و
+              یک مثال کوتاه آلمانی برایت می‌آید تا روی صفحه قفل گوشی هم مرور کنی!
+            </div>
+
             {/* Hour Picker */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs sm:text-sm font-black text-slate-700">
                   ⏰ ساعت‌های یادآوری روزانه:
                 </span>
-                <span className="text-[11px] font-extrabold text-emerald-600 font-de">
-                  {reminderHours
-                    .map((h) => `${String(h).padStart(2, '0')}:00`)
-                    .join(' · ')}
+                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-black text-emerald-700">
+                  {reminderHours.length} بار در روز
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-2" dir="ltr">
+
+              {/* Quick Presets */}
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_PRESETS.map((preset) => {
+                  const isExact =
+                    preset.hours.length === reminderHours.length &&
+                    preset.hours.every((h, idx) => reminderHours[idx] === h);
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => applyPreset(preset.hours)}
+                      className={`rounded-xl border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                        isExact
+                          ? 'bg-emerald-100 border-emerald-400 text-emerald-800'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/60'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* All 18 Hours Grid (06:00 - 23:00) */}
+              <div className="grid grid-cols-6 sm:grid-cols-6 gap-1.5" dir="ltr">
                 {HOUR_OPTIONS.map((opt) => {
                   const active = reminderHours.includes(opt.hour);
                   return (
@@ -481,27 +531,21 @@ export function PushReminderModal({
                       type="button"
                       disabled={saving}
                       onClick={() => toggleHour(opt.hour)}
-                      className={`rounded-2xl border-2 py-2 px-1 text-center transition ${
+                      title={`${opt.label} (${opt.period})`}
+                      className={`rounded-xl border-2 py-2 px-0.5 text-center transition ${
                         active
                           ? 'bg-emerald-500 border-emerald-600 text-white shadow-xs'
                           : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
                       }`}
                     >
-                      <div className="font-de text-xs sm:text-sm font-black">{opt.label}</div>
-                      <div
-                        className={`text-[10px] font-bold ${
-                          active ? 'text-emerald-100' : 'text-slate-400'
-                        }`}
-                      >
-                        {opt.period}
-                      </div>
+                      <div className="font-de text-xs font-black">{opt.label}</div>
                     </button>
                   );
                 })}
               </div>
               <p className="text-[11px] font-bold text-slate-400 leading-relaxed">
-                پیش‌فرض روی <strong>۰۸:۰۰ صبح</strong> و <strong>۱۸:۰۰ عصر</strong> تنظیم شده است
-                (بازه ارسال دقیق بین ۰ تا ۱۵ دقیقه پس از هر ساعت).
+                هر چند ساعت از ۶ صبح تا ۱۱ شب که دوست داری می‌توانی هم‌زمان انتخاب کنی (بازه ارسال
+                بین ۰ تا ۱۵ دقیقه پس از هر ساعت).
               </p>
             </div>
 
@@ -559,7 +603,7 @@ export function PushReminderModal({
                   ) : (
                     <BellRing className="w-5 h-5" />
                   )}
-                  فعال‌سازی یادآور روزانه (۰۸:۰۰ و ۱۸:۰۰)
+                  فعال‌سازی یادآور ({reminderHours.length} بار در روز)
                 </button>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

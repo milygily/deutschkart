@@ -2,7 +2,13 @@ import { NextResponse } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { pushSubscriptions } from '@/db/schema';
-import { pickDailyMotivationSnippet, sendWebPushToSub } from '@/lib/push';
+import { getCurrentUser } from '@/lib/auth';
+import {
+  buildStarredWordsNotification,
+  getLocalDateAndHour,
+  pickWordsForUserNotification,
+  sendWebPushToSub,
+} from '@/lib/push';
 
 export async function POST(req: Request) {
   try {
@@ -18,9 +24,11 @@ export async function POST(req: Request) {
     const rows = await db
       .select({
         id: pushSubscriptions.id,
+        userId: pushSubscriptions.userId,
         endpoint: pushSubscriptions.endpoint,
         p256dh: pushSubscriptions.p256dh,
         auth: pushSubscriptions.auth,
+        timezone: pushSubscriptions.timezone,
       })
       .from(pushSubscriptions)
       .where(eq(pushSubscriptions.endpoint, endpoint))
@@ -34,18 +42,34 @@ export async function POST(req: Request) {
       );
     }
 
-    const { wordSnippet } = await pickDailyMotivationSnippet();
-    const outcome = await sendWebPushToSub(sub, {
-      title: '🔔 نوتیفیکیشن DeutschKart فعال شد!',
-      body: wordSnippet
-        ? `از این به بعد سر ساعت‌های انتخابت یادت می‌اندازم! لغت هدیه الان: ${wordSnippet}`
-        : 'عالیه! از این به بعد هر روز ساعت ۸ صبح و ۶ عصر یادت می‌اندازم آلمانی تمرین کنی 🇩🇪',
-      url: '/learn',
-      tag: `dk-test-${Date.now()}`,
+    const user = await getCurrentUser();
+    const effectiveUserId = user?.id ?? sub.userId ?? null;
+
+    if (user && sub.userId !== user.id) {
+      await db
+        .update(pushSubscriptions)
+        .set({ userId: user.id, updatedAt: new Date() })
+        .where(eq(pushSubscriptions.id, sub.id));
+    }
+
+    const { dateStr, hour } = getLocalDateAndHour(new Date(), sub.timezone || 'Europe/Berlin');
+    const { words, fromStarred } = await pickWordsForUserNotification(effectiveUserId);
+    const payload = buildStarredWordsNotification({
+      words,
+      fromStarred,
+      hour,
+      dateStr,
+      isTest: true,
     });
 
+    const outcome = await sendWebPushToSub(sub, payload);
+
     if (outcome === 'sent') {
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({
+        ok: true,
+        fromStarred,
+        wordCount: words.length,
+      });
     }
     if (outcome === 'expired') {
       return NextResponse.json(
